@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "adag.mqtt",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": "1",
   "name": "MQTT",
   "description": "Browse MQTT bridge figures, topics and live messages in Agent Commander.",
