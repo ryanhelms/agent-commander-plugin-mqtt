@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "id": "adag.mqtt",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "api": "1",
   "name": "MQTT",
   "description": "Browse MQTT bridge figures, topics and live messages in Agent Commander.",
@@ -11,8 +11,8 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "bridge_url": { "type": "string", "pattern": "^http://[^/]+(:[0-9]+)?/?$", "maxLength": 200 },
-      "topics": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 256 } }
+      "bridge_url": { "type": "string", "pattern": "^http://[^/]+(:[0-9]+)?/?$", "maxLength": 200, "description": "Use an HTTP origin on this machine (loopback) or on your tailnet. Include the port." },
+      "topics": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 256 }, "description": "MQTT topic filters for this project, for example sensors/+/temperature. Without a filter list, this grant can read all topics." }
     }
   },
   "contributes": {
