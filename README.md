@@ -7,7 +7,7 @@ The MQTT place shows broker figures, a topic tree, recent and live messages, and
 Requires Node.js 22 or newer on Agent Commander's service PATH and a Commander version that supports declarative plugin pages.
 
 ```sh
-agentctl plugin install ryanhelms/agent-commander-plugin-mqtt@v1.0.0
+agentctl plugin install ryanhelms/agent-commander-plugin-mqtt@v1.0.1
 ```
 
 Check the publisher fingerprint and use the consent command printed by `agentctl`.
@@ -28,20 +28,23 @@ The local plugin process makes outbound requests to the origin you configure. A 
 
 ## Existing MQTT installations
 
-Version 1.0.0 provides the declarative page. Owners with an existing `adag.mqtt` installation should keep that installation and its grants in place until the legacy tools and their settings are verified on the replacement. See [migration and cutover checks](docs/migration.md).
+Versions 1.0.0 and 1.0.1 provide the declarative page. The 1.1.0 candidate also restores the read-only tools `broker_status@1`, `list_sources@1`, `list_topics@1` and `read_messages@1` under `adag.mqtt`. For a published compatible release, follow the [migration and cutover checks](docs/migration.md).
+
+Each tool reads its project grant settings from `agentcommander/settings`. The bridge address comes from the grant's optional `bridge_url`, then `MQTT_BRIDGE_URL` on the Commander service, then the legacy local bridge. Scoped tools accept HTTP loopback or tailnet origins with an explicit port. The optional `topics` list restricts source, topic and message results as in the legacy tools. An omitted or empty list allows every topic. The owner-facing panel reads its own `bridge.json`.
 
 ## Bridge contract
 
 | Read | Response |
 | --- | --- |
 | `GET /api/status` | JSON object with broker counters such as `uptime_seconds`, `clients_connected`, `subscriptions`, `messages_received`, `messages_sent`, `retained`, `topics`, `messages_recorded` and `topics_dropped`. |
+| `GET /api/sources` | JSON object with a `sources` array of mirrored brokers and their connection state. |
 | `GET /api/topics` | JSON object with a `topics` array of objects containing `topic` and `count`. |
 | `GET /api/messages?limit=100` | JSON object with a `messages` array. |
 | `GET /api/stream` | Server-Sent Events. Each JSON `data:` frame carries a message or a broker status object. The connection is retried after 20 seconds of silence. |
 
 Messages use integer `seq`, string `topic`, and optional `time` (RFC 3339), `payload`, `encoding` (`utf8` or `base64`), `size`, `truncated`, `qos`, `retain` and `client`. Message snapshots and streams accept a URL-encoded `filter` query for a selected branch, using MQTT `path/#` semantics. Status frames with updated recording counts trigger a topic refresh.
 
-The plugin holds up to 100 visible and 100 paused messages in memory. The page displays a bounded subset of very large topic trees and message lists, and marks shortened payloads. Closing the page stops bridge traffic. The bridge continues to own message recording and administration.
+The plugin holds up to 100 visible and 100 paused messages in memory. The page displays a bounded subset of very large topic trees and message lists, and marks shortened payloads. Closing the page stops its bridge traffic. The bridge continues to own message recording and administration.
 
 ## Development and release
 

@@ -27,7 +27,7 @@ async function until(read, description, timeout = 5000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
-async function startPlugin(t, bridgeURL) {
+async function startPlugin(t, bridgeURL, toolFallback) {
   const dataDir = await mkdtemp(join(tmpdir(), "mqtt-plugin-test-"));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   if (bridgeURL) {
@@ -35,7 +35,7 @@ async function startPlugin(t, bridgeURL) {
   }
 
   const child = spawn(process.execPath, [SERVER], {
-    env: { AGENT_COMMANDER_PLUGIN_DATA: dataDir },
+    env: { AGENT_COMMANDER_PLUGIN_DATA: dataDir, ...(toolFallback && { MQTT_BRIDGE_URL: toolFallback }) },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = once(child, "close");
@@ -86,6 +86,10 @@ async function startPlugin(t, bridgeURL) {
     close: () => send(`${METHOD}/close`, { page: PAGE }),
     press: (command, args) => request(`${METHOD}/command`, { page: PAGE, command: `${ID}.${command}`, args }),
     source: (name) => sources.get(`${ID}.${name}`),
+    listTools: () => request("tools/list"),
+    callTool: (name, args = {}, settings) => request("tools/call", {
+      name, arguments: args, _meta: { "agentcommander/settings": settings },
+    }),
     figureRow: (source) => sources.get(source)?.facts ?? [],
     updateSizes,
     async exit() {
@@ -248,4 +252,176 @@ test("reads the disposable bridge and filters, pauses, inspects and closes its l
   await until(() => bridge.streams.size === 1, "a new stream after reopening the page");
   await plugin.exit();
   await until(() => bridge.streams.size === 0, "stdin EOF to release the stream");
+});
+
+async function startToolBridge(t, version = "fixture") {
+  const requests = [];
+  const temp = (seq) => message(seq, "plant/line1/temp", "fixture reading " + seq);
+  const highSeq = "9007199254740993";
+  const history = [
+    ...Array.from({ length: 105 }, (_, i) => temp(i + 1)),
+    message(900, "other/temp", "out of scope"),
+    message(901, "$SYS/status", "system topic"),
+    ...Array.from({ length: 44 }, (_, i) => message(910 + i, "large/" + i, "é".repeat(1300))),
+    { ...temp(0), topic: "wide/sequence", seq: JSON.rawJSON(highSeq) },
+  ];
+  const sources = ["plant", "other", "$SYS"].map((prefix) => ({
+    id: prefix, name: prefix, prefix, topics: "#",
+    status: { connected: true, messages: 1, private_extension: true }, private_extension: true,
+  }));
+  const server = createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, "http://localhost");
+    requests.push({ method: req.method, pathname, query: Object.fromEntries(searchParams) });
+    const send = (data) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+    switch (pathname) {
+      case "/api/status":
+        if (version === "redirect") return res.writeHead(302, { Location: "/api/sources" }).end();
+        return send({ version, clients_connected: 2, sources, viewer: { login: "synthetic" }, private_extension: true });
+      case "/api/sources":
+        return send({ sources });
+      case "/api/topics": {
+        const latest = new Map(history.map((event) => [event.topic, event]));
+        return send({ topics: Array.from(latest.values()).reverse().map((last) => ({
+          topic: last.topic, count: last.topic === "plant/line1/temp" ? 105 : 1, last, last_seen: last.time,
+        })) });
+      }
+      case "/api/messages":
+        // Include unrelated rows so the plugin must enforce the caller's filters itself.
+        return send({ messages: history });
+      default:
+        res.writeHead(404).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, highSeq };
+}
+
+function toolResult(result) {
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  return result.structuredContent;
+}
+
+test("registers the legacy schemas and reads broker status from the scoped bridge", async (t) => {
+  const fallback = await startToolBridge(t, "fallback");
+  const scoped = await startToolBridge(t, "scoped");
+  const plugin = await startPlugin(t, scoped.url, fallback.url);
+  const { tools } = await plugin.listTools();
+  const schemas = Object.fromEntries(tools.map(({ name, inputSchema }) => [name, inputSchema]));
+  const closed = { type: "object", additionalProperties: false };
+  assert.deepEqual(schemas, {
+    broker_status: closed,
+    list_sources: closed,
+    list_topics: { ...closed, properties: {
+      filter: { type: "string", description: "MQTT topic filter such as plant/+/temp or plant/#; omit for every topic" },
+    } },
+    read_messages: { ...closed, required: ["filter"], properties: {
+      filter: { type: "string", description: "MQTT topic filter such as plant/line1/# or an exact topic" },
+      limit: { type: "integer", description: "Newest messages to return, 1 to 100; default 20" },
+      since: { type: "integer", minimum: 0, description: "Only messages with a sequence number above this, to page forward from an earlier read" },
+    } },
+  });
+  const status = toolResult(await plugin.callTool("broker_status", {}, { bridge_url: scoped.url, topics: ["plant/#"] }));
+  assert.equal(status.version, "scoped");
+  assert.equal(status.clients_connected, 2);
+  assert.ok(!Object.hasOwn(status, "viewer") && !Object.hasOwn(status, "private_extension"));
+  assert.equal(status.sources.length, 3);
+  assert.ok(!Object.hasOwn(status.sources[0].status, "private_extension"));
+  assert.equal(toolResult(await plugin.callTool("broker_status")).version, "fallback");
+  assert.deepEqual(scoped.requests, [{ method: "GET", pathname: "/api/status", query: {} }]);
+  assert.deepEqual(fallback.requests, scoped.requests);
+  await plugin.exit();
+});
+
+test("lists only sources overlapping the project's topic scope", async (t) => {
+  const bridge = await startToolBridge(t);
+  const plugin = await startPlugin(t);
+  const settings = { bridge_url: bridge.url, topics: ["plant/+/temp"] };
+  const { sources } = toolResult(await plugin.callTool("list_sources", {}, settings));
+  assert.deepEqual(sources.map(({ prefix, status }) => [prefix, status.connected]), [["plant", true]]);
+  const all = toolResult(await plugin.callTool("list_sources", {}, { ...settings, topics: [] }));
+  assert.deepEqual(all.sources.map(({ prefix }) => prefix), ["plant", "other", "$SYS"]);
+  assert.deepEqual(bridge.requests.map(({ method, pathname }) => [method, pathname]),
+    [["GET", "/api/sources"], ["GET", "/api/sources"]]);
+  await plugin.exit();
+});
+
+test("lists topics in activity order and limits payloads and results", async (t) => {
+  const bridge = await startToolBridge(t);
+  const plugin = await startPlugin(t);
+  const settings = { bridge_url: bridge.url, topics: ["plant/#", "large/#"] };
+  const filtered = toolResult(await plugin.callTool("list_topics", { filter: "plant/+/temp" }, settings));
+  assert.deepEqual(filtered.topics.map(({ topic, count, last }) => [topic, count, last.seq]), [["plant/line1/temp", 105, 105]]);
+  const broad = await plugin.callTool("list_topics", {}, settings);
+  const bounded = toolResult(broad);
+  assert.ok(bounded.omitted > 0 && bounded.hint);
+  assert.equal(bounded.topics[0].topic, "large/43");
+  assert.equal(bounded.topics[0].last.truncated, true);
+  assert.equal(Buffer.byteLength(bounded.topics[0].last.payload), 2048);
+  assert.ok(Buffer.byteLength(broad.content[0].text) <= 56 * 1024);
+  assert.deepEqual(bridge.requests.map(({ query }) => query), [{ filter: "plant/+/temp" }, { filter: "" }]);
+  await plugin.exit();
+});
+
+test("reads scoped messages with default limits, sequence paging and bounded results", async (t) => {
+  const bridge = await startToolBridge(t);
+  const plugin = await startPlugin(t);
+  const settings = { bridge_url: bridge.url, topics: ["plant/#", "large/#", "wide/#"] };
+  const first = toolResult(await plugin.callTool("read_messages", { filter: "plant/#", limit: 0 }, settings));
+  assert.deepEqual(first.messages.map(({ seq }) => seq), Array.from({ length: 20 }, (_, i) => 86 + i));
+  assert.equal(first.next_since, 105);
+  const maxWindow = toolResult(await plugin.callTool("read_messages", { filter: "plant/#", limit: 100 }, settings));
+  assert.equal(maxWindow.messages.length, 100);
+  assert.equal(maxWindow.messages[0].seq, 6);
+  const next = toolResult(await plugin.callTool("read_messages", { filter: "plant/#", since: 103 }, settings));
+  assert.deepEqual(next.messages.map(({ seq }) => seq), [104, 105]);
+  assert.deepEqual(bridge.requests.at(-1).query, { filter: "plant/#", limit: "1000", since: "103" });
+  const disallowed = toolResult(await plugin.callTool("read_messages", { filter: "other/#" }, settings));
+  assert.deepEqual(disallowed, { messages: [] });
+
+  const broad = await plugin.callTool("read_messages", { filter: "large/#", limit: 100 }, settings);
+  const large = toolResult(broad);
+  assert.equal(large.messages.length + large.omitted_older, 44);
+  assert.equal(large.messages.at(-1).seq, 953);
+  assert.equal(large.next_since, 953);
+  assert.equal(large.messages[0].truncated, true);
+  assert.ok(Buffer.byteLength(broad.content[0].text) <= 56 * 1024);
+
+  const wide = await plugin.callTool("read_messages",
+    { filter: "wide/#", since: JSON.rawJSON("9007199254740992") }, settings);
+  assert.match(wide.content[0].text, /"next_since":9007199254740993\b/);
+  assert.equal(bridge.requests.at(-1).query.since, "9007199254740992");
+  await plugin.exit();
+});
+
+test("rejects invalid tool arguments and grant origins before sending HTTP requests", async (t) => {
+  const bridge = await startToolBridge(t);
+  const plugin = await startPlugin(t, bridge.url, bridge.url);
+  const settings = { bridge_url: bridge.url, topics: ["plant/#"] };
+  for (const [name, args, grant] of [
+    ["broker_status", { ignored: true }, settings],
+    ["list_sources", {}, { ...settings, topics: ["invalid+"] }],
+    ["list_topics", { filter: "plant/#/temp" }, settings],
+    ["read_messages", {}, settings],
+    ["read_messages", { filter: "#", limit: 101 }, settings],
+    ["read_messages", { filter: "#", since: -1 }, settings],
+    ["broker_status", {}, { bridge_url: bridge.url + "/path" }],
+    ["broker_status", {}, { bridge_url: bridge.url.replace("://", "://user@") }],
+    ["broker_status", {}, { bridge_url: "http://192.0.2.1:18830" }],
+  ]) {
+    const result = await plugin.callTool(name, args, grant);
+    assert.equal(result.isError, true, name);
+    assert.doesNotMatch(result.content[0].text, /https?:\/\//);
+  }
+  assert.deepEqual(bridge.requests, []);
+  const redirect = await startToolBridge(t, "redirect");
+  const refused = await plugin.callTool("broker_status", {}, { bridge_url: redirect.url });
+  assert.equal(refused.isError, true);
+  assert.deepEqual(redirect.requests.map(({ pathname }) => pathname), ["/api/status"]);
+  await plugin.exit();
 });

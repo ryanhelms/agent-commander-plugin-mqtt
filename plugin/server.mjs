@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { readFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { follow, readBridgeURL, snapshot } from "./bridge.mjs";
+import { callTool, preserveInteger, toolDefinitions, wireJSON } from "./tools.mjs";
 import { branchMatches, broker, events, figures, HISTORY_LIMIT, inspector, merge, message, topicTree } from "./model.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("./plugin.json", import.meta.url), "utf8"));
@@ -28,7 +29,7 @@ let flushTimer;
 const published = new Map();
 
 function send(message) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  process.stdout.write(wireJSON({ jsonrpc: "2.0", ...message }) + "\n");
 }
 
 function feed() {
@@ -300,11 +301,15 @@ function handle({ method, params, id }) {
     case "initialize":
       return {
         protocolVersion: MCP_VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : MCP_VERSIONS[0],
-        capabilities: { experimental: { agentcommander: { api: "1" } } },
+        capabilities: { tools: {}, experimental: { agentcommander: { api: "1" } } },
         serverInfo: { name: ID, version: manifest.version },
       };
     case "ping":
       return {};
+    case "tools/list":
+      return { tools: toolDefinitions };
+    case "tools/call":
+      return callTool(params);
     case "agentcommander/page/render":
     case "agentcommander/page/command":
     case "agentcommander/page/open":
@@ -333,12 +338,13 @@ function handle({ method, params, id }) {
 }
 
 const input = createInterface({ input: process.stdin });
-input.on("line", (line) => {
+input.on("line", async (line) => {
   let request;
-  try { request = JSON.parse(line); } catch { return; }
+  try { request = JSON.parse(line, (key, value, context) =>
+    key === "since" ? preserveInteger(key, value, context) : value); } catch { return; }
   if (typeof request?.method !== "string") return;
   try {
-    const result = handle(request);
+    const result = await handle(request);
     if (request.id !== undefined) send({ id: request.id, result: result ?? {} });
   } catch (error) {
     if (request.id !== undefined) send({ id: request.id,
