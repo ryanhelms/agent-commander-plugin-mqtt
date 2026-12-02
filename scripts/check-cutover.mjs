@@ -15,7 +15,8 @@ const oldRepo = "fixture/legacy-mqtt";
 const manifest = JSON.parse(readFileSync(join(pluginDir, "plugin.json"), "utf8"));
 const { id } = manifest;
 const oldVersion = "0.1.0";
-const toolNames = ["list_topics", "read_messages", "broker_status"];
+// Public field-test inventory from Commander PR #159. Versions and schemas below are synthetic.
+const toolNames = ["broker_status", "list_sources", "list_topics", "read_messages"];
 const root = mkdtempSync(join(tmpdir(), "mqtt-cutover-"));
 const legacy = join(root, "legacy");
 const gh = join(root, "bin");
@@ -123,7 +124,7 @@ else if (args[1] === "download" && record.assets.some(({ name }) => name === opt
 
   const granted = legacyState("granted");
   cli(granted, ["install", legacy]);
-  const settings = { bridge_url: "http://localhost:1", topics: ["fixture/#"] };
+  const settings = { bridge_url: "", topics: ["fixture/#"] };
   for (const name of toolNames) {
     cli(granted, ["grant", id + "." + name + "@1", "--project", project, "--settings", JSON.stringify(settings)]);
   }

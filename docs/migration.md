@@ -6,7 +6,7 @@
 - **Existing installation with granted MQTT tools.** Keep it in place. Version 1.0.0 provides the declarative page only. Commander refuses to replace an installation when an existing grant's tool, version or settings would no longer be served. Consent to the release leaves the old installation and those grants in place if this check fails.
 - **Existing installation pinned to a different repository or key.** Keep it in place until an owner rehearses a compatible replacement. Commander checks both pins before staging. A local install also cannot replace an existing signed installation.
 
-The public Commander integration identifies `list_topics`, `read_messages` and `broker_status`, and the old panel looks for `bridge_url` in project grants. The public records describe the panel's HTTP traffic and show sample tool registrations. An authentic legacy manifest, the frozen MCP input schemas and the tool results and grant-filter semantics are needed to establish a compatible replacement. [Commander #304 and provenance notes](https://github.com/ryanhelms/agent-commander/issues/304) · [Commander #186](https://github.com/ryanhelms/agent-commander/pull/186)
+The public field test records grants for `broker_status`, `list_sources`, `list_topics` and `read_messages`, all read tools granted to one checkout. Each grant's `bridge_url` setting reached the plugin in the tool call's `_meta`. Establishing a compatible replacement still requires the authentic legacy manifest, frozen MCP input schemas, tool results and grant-filter rules. [Commander PR #159 field test](https://github.com/ryanhelms/agent-commander/pull/159)
 
 ## Rehearse a publisher migration
 
@@ -26,4 +26,4 @@ Run with the Commander build under test and Node and `tar` on PATH.
 AGENTCTL=/path/to/agentctl node scripts/check-cutover.mjs
 ```
 
-The check uses synthetic legacy registrations, throwaway keys and disposable state. It verifies that the page-only install preserves the old install, grant file and plugin data on refusal. It separately tests a different repository pin, a different key pin, and a successful clean signed install. The synthetic registrations exercise Commander's checks. Actual legacy tool compatibility remains gated on the authentic contracts.
+The check registers all four tool names in a synthetic legacy fixture with throwaway keys and disposable state. It uses an empty `bridge_url` as a grant placeholder and verifies that the page-only install preserves the old install, grant file and plugin data on refusal. It separately tests a different repository pin, a different key pin, and a successful clean signed install. Actual legacy tool compatibility, including how the tools handle `_meta`, remains gated on the authentic contracts.
