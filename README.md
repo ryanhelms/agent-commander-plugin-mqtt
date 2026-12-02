@@ -26,6 +26,10 @@ Replace the placeholder with your bridge's origin. The setting accepts HTTP or H
 
 The local plugin process makes outbound requests to the origin you configure. A handoff from the built-in panel requires setting this file even if the previous panel had a project grant with a bridge address. Use a trusted bridge, as anyone who can view the page can see the topic names and message payloads returned by the bridge.
 
+## Existing MQTT installations
+
+Version 1.0.0 provides the declarative page. Owners with an existing `adag.mqtt` installation should keep that installation and its grants in place until the legacy tools and their settings are verified on the replacement. See [migration and cutover checks](docs/migration.md).
+
 ## Bridge contract
 
 | Read | Response |
