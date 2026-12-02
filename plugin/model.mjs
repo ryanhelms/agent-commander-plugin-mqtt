@@ -57,20 +57,25 @@ export function figures(status, link) {
   const tone = link === "live" ? "working" : link === "offline" || link === "invalid" ? "failure" : "neutral";
   const label = { live: "Running", offline: "Offline", connecting: "Connecting",
     unconfigured: "Setup needed", invalid: "Invalid configuration" }[link];
-  const facts = [{ label: "Broker", value: label, tone }];
-  if (!status) return { facts };
+  const state = { label: "Broker", value: label, tone };
+  const count = (label, key) => ({ label, value: status ? String(status[key]) : "—" });
+  // One strip per subject, in reading order. A strip holds at most five cells, so a label
+  // and its value fit beside the Payload aside. Without a snapshot the Broker state stands
+  // alone, so its longest wording has the whole strip, and the counters hold their places.
+  const traffic = [count("Received", "messages_received"), count("Sent", "messages_sent"), count("Retained", "retained")];
+  const recorder = [count("Topics", "topics"), count("Recorded", "messages_recorded")];
+  if (!status) return { connection: { facts: [state] }, traffic: { facts: traffic }, recorder: { facts: recorder } };
   const seconds = status.uptime_seconds;
   const uptime = seconds >= 86400 ? `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`
     : seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`
     : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
-  facts.push({ label: "Uptime", value: uptime });
-  for (const [label, key] of [["Clients", "clients_connected"], ["Subscriptions", "subscriptions"],
-    ["Received", "messages_received"], ["Sent", "messages_sent"], ["Retained", "retained"],
-    ["Topics", "topics"], ["Recorded", "messages_recorded"]]) {
-    facts.push({ label, value: String(status[key]) });
-  }
-  if (status.topics_dropped) facts.push({ label: "Topics dropped", value: String(status.topics_dropped), tone: "attention" });
-  return { facts };
+  if (status.topics_dropped) recorder.push({ label: "Topics dropped", value: String(status.topics_dropped), tone: "attention" });
+  return {
+    connection: { facts: [state, { label: "Uptime", value: uptime },
+      count("Clients", "clients_connected"), count("Subscriptions", "subscriptions")] },
+    traffic: { facts: traffic },
+    recorder: { facts: recorder },
+  };
 }
 
 export function topicTree(entries) {
