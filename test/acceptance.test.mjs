@@ -307,6 +307,14 @@ function toolResult(result) {
   return result.structuredContent;
 }
 
+test("grant settings describe the allowed bridge addresses and unrestricted topic default", () => {
+  const { bridge_url: bridge, topics } = manifest.settings_schema.properties;
+  assert.match(bridge.description, /\bloopback\b/i);
+  assert.match(bridge.description, /\btailnet\b/i);
+  assert.match(topics.description, /\bMQTT topic filters\b/i);
+  assert.match(topics.description, /\bwithout a filter list\b[^.]*\ball topics\b/i);
+});
+
 test("registers the legacy schemas and reads broker status from the scoped bridge", async (t) => {
   const fallback = await startToolBridge(t, "fallback");
   const scoped = await startToolBridge(t, "scoped");
