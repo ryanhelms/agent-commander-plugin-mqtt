@@ -1,0 +1,6 @@
+dist/
+*.key
+*.pem
+.DS_Store
+
+bridge.json

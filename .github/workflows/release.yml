@@ -1,0 +1,55 @@
+name: Release
+
+# Runs only when you push a version tag, such as v1.0.0. The tag must be "v"
+# followed by the version in plugin/plugin.json.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release and upload its assets
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Write the signing key
+        env:
+          PLUGIN_SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
+        run: |
+          if [ -z "$PLUGIN_SIGNING_KEY" ]; then
+            echo "::error::Set the PLUGIN_SIGNING_KEY repository secret to your Ed25519 private key (see README)."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$PLUGIN_SIGNING_KEY" > "$RUNNER_TEMP/publisher.key"
+
+      - name: Build and sign the release assets
+        run: |
+          PLUGIN_SIGNING_KEY_FILE="$RUNNER_TEMP/publisher.key" node scripts/release.mjs
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/publisher.key"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Signed Agent Commander plugin release $GITHUB_REF_NAME."

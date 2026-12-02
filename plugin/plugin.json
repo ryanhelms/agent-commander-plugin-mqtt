@@ -1,0 +1,29 @@
+{
+  "schema": 2,
+  "id": "adag.mqtt",
+  "version": "1.0.0",
+  "api": "1",
+  "name": "MQTT",
+  "description": "Browse MQTT bridge figures, topics and live messages in Agent Commander.",
+  "runtime": { "command": ["node", "server.mjs"] },
+  "capabilities": { "ui": ["page"] },
+  "contributes": {
+    "pages": [
+      {
+        "id": "adag.mqtt.overview",
+        "title": "MQTT",
+        "kind": "declarative",
+        "sources": [
+          "adag.mqtt.figures",
+          "adag.mqtt.topics",
+          "adag.mqtt.events",
+          "adag.mqtt.inspector",
+          "adag.mqtt.feed"
+        ]
+      }
+    ],
+    "nav.places": [
+      { "id": "adag.mqtt.place", "title": "MQTT", "mark": { "symbol": "antenna.radiowaves.left.and.right" }, "page": "adag.mqtt.overview" }
+    ]
+  }
+}
