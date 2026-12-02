@@ -1,13 +1,27 @@
 {
   "schema": 2,
   "id": "adag.mqtt",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api": "1",
   "name": "MQTT",
   "description": "Browse MQTT bridge figures, topics and live messages in Agent Commander.",
-  "runtime": { "command": ["node", "server.mjs"] },
+  "runtime": { "command": ["node", "server.mjs"], "env_allow": ["MQTT_BRIDGE_URL"] },
   "capabilities": { "ui": ["page"] },
+  "settings_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "bridge_url": { "type": "string", "pattern": "^http://[^/]+(:[0-9]+)?/?$", "maxLength": 200 },
+      "topics": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 256 } }
+    }
+  },
   "contributes": {
+    "tools": [
+      { "id": "adag.mqtt.broker_status", "mcp_tool": "broker_status", "version": 1, "action": "read" },
+      { "id": "adag.mqtt.list_sources", "mcp_tool": "list_sources", "version": 1, "action": "read" },
+      { "id": "adag.mqtt.list_topics", "mcp_tool": "list_topics", "version": 1, "action": "read" },
+      { "id": "adag.mqtt.read_messages", "mcp_tool": "read_messages", "version": 1, "action": "read" }
+    ],
     "pages": [
       {
         "id": "adag.mqtt.overview",

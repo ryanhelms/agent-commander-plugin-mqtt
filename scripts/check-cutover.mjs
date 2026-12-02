@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pluginDir = fileURLToPath(new URL("../plugin", import.meta.url));
@@ -19,8 +19,11 @@ const oldVersion = "0.1.0";
 const toolNames = ["broker_status", "list_sources", "list_topics", "read_messages"];
 const root = mkdtempSync(join(tmpdir(), "mqtt-cutover-"));
 const legacy = join(root, "legacy");
+const pageOnly = join(root, "page-only");
+const sourceBuilt = process.env.MQTT_LEGACY_PLUGIN;
 const gh = join(root, "bin");
 const project = join(root, "project");
+const otherProject = join(root, "other-project");
 const index = {};
 
 function makeKey(name) {
@@ -73,13 +76,14 @@ function legacyState(name) {
 }
 
 try {
-  for (const directory of [legacy, gh, project]) mkdirSync(directory, { mode: 0o700 });
+  for (const directory of [legacy, pageOnly, gh, project, otherProject]) mkdirSync(directory, { mode: 0o700 });
   // A synthetic registration fixture. These schemas do not claim legacy MCP compatibility.
   writeFileSync(join(legacy, "plugin.json"), JSON.stringify({
     schema: 2, id, version: oldVersion, api: "1", name: "Synthetic legacy MQTT",
     runtime: { command: ["node", "fixture.mjs"] },
     settings_schema: { type: "object", properties: {
-      bridge_url: { type: "string" }, topics: { type: "array", items: { type: "string" } },
+      bridge_url: { type: "string", pattern: "^http://[^/]+(:[0-9]+)?/?$", maxLength: 200 },
+      topics: { type: "array", maxItems: 32, items: { type: "string", minLength: 1, maxLength: 256 } },
     } },
     contributes: { tools: toolNames.map((name) => ({
       id: id + "." + name, mcp_tool: name, version: 1, action: "read",
@@ -119,29 +123,80 @@ else if (args[1] === "download" && record.assets.some(({ name }) => name === opt
   const newKey = makeKey("new");
   const differentRepo = release(legacy, oldRepo, oldVersion, legacyKey, "old-repository");
   const differentKey = release(legacy, repo, oldVersion, legacyKey, "old-key");
+  const checkout = fileURLToPath(new URL("../", import.meta.url));
+  const pageArchive = execFileSync("git", ["archive", "v1.0.1", "plugin"], { cwd: checkout });
+  execFileSync("tar", ["-xf", "-", "-C", pageOnly, "--strip-components", "1"], { input: pageArchive });
+  const previousPage = release(pageOnly, repo, "1.0.1", newKey, "previous-page");
   const target = release(pluginDir, repo, manifest.version, newKey, "target");
   writeFileSync(join(root, "releases.json"), JSON.stringify(index));
 
-  const granted = legacyState("granted");
-  cli(granted, ["install", legacy]);
-  const settings = { bridge_url: "", topics: ["fixture/#"] };
-  for (const name of toolNames) {
-    cli(granted, ["grant", id + "." + name + "@1", "--project", project, "--settings", JSON.stringify(settings)]);
+  function exerciseUpgrade(directory, expectedVersion, kind) {
+    const granted = legacyState("granted-" + kind);
+    const old = cli(granted, ["install", directory]);
+    assert.equal(old.version, expectedVersion);
+    assert.equal(old.source, undefined);
+    assert.deepEqual(old.tools.map(({ mcp_tool }) => mcp_tool).sort(), [...toolNames].sort());
+
+    const settings = { bridge_url: "http://127.0.0.1:1", topics: ["fixture/#"] };
+    for (const name of toolNames) {
+      cli(granted, ["grant", id + "." + name + "@1", "--project", project, "--settings", JSON.stringify(settings)]);
+    }
+    cli(granted, ["grant", id + ".broker_status@1", "--project", otherProject]);
+    cli(granted, ["grant", id + ".read_messages@1", "--project", otherProject, "--settings",
+      JSON.stringify({ topics: ["other/+"] })]);
+    const data = join(granted, "plugins", id, "data");
+    mkdirSync(data, { recursive: true, mode: 0o700 });
+    const sentinel = join(data, "sentinel.txt");
+    writeFileSync(sentinel, "synthetic local data");
+    const grantFile = join(granted, "tool-grants.json");
+    const previous = readFileSync(grantFile);
+
+    const staged = cli(granted, ["install", previousPage]);
+    const refusal = cli(granted, ["consent", id, "--key", staged.source.publisher_key.fingerprint,
+      "--digest", staged.digest], /would leave grants it can't serve/);
+    for (const name of toolNames) assert.ok(refusal.includes(id + "." + name + "@1"));
+    assert.deepEqual(readFileSync(grantFile), previous);
+    assert.equal(readFileSync(sentinel, "utf8"), "synthetic local data");
+    assert.equal(cli(granted, ["list"])[0].version, old.version);
+    console.log("PASS " + kind + " legacy install refuses the page-only replacement and preserves grants and data");
+    cli(granted, ["discard", id]);
+
+    const candidate = cli(granted, ["install", target]);
+    assert.equal(candidate.key_status, "new");
+    assert.equal(candidate.consent_required, true);
+    assert.equal(candidate.installed_version, old.version);
+    assert.equal(cli(granted, ["list"])[0].version, old.version);
+    const installed = cli(granted, ["consent", id, "--key", candidate.source.publisher_key.fingerprint,
+      "--digest", candidate.digest]);
+    assert.equal(installed.version, manifest.version);
+    assert.equal(installed.source.publisher_key.fingerprint, candidate.source.publisher_key.fingerprint);
+    assert.deepEqual(readFileSync(grantFile), previous);
+    assert.equal(readFileSync(sentinel, "utf8"), "synthetic local data");
+    for (const prior of old.tools) {
+      const tool = installed.tools.find(({ id }) => id === prior.id);
+      assert.ok(tool, prior.id);
+      assert.equal(tool.version, prior.version, prior.id);
+      assert.ok(!tool.action || tool.action === "read", prior.id);
+      if (kind === "source-built") {
+        assert.deepEqual(tool.input_schema, prior.input_schema, prior.id);
+      }
+    }
+    assert.deepEqual(cli(granted, ["list"])[0].tools, installed.tools);
+    console.log("PASS " + kind + " local legacy install upgrades after explicit publisher consent and preserves every grant and data");
   }
-  const data = join(granted, "plugins", id, "data");
-  mkdirSync(data, { recursive: true, mode: 0o700 });
-  const payload = join(data, "sentinel.txt");
-  writeFileSync(payload, "synthetic local data");
-  const grantFile = join(granted, "tool-grants.json");
-  const previous = readFileSync(grantFile);
-  const staged = cli(granted, ["install", target]);
-  const refusal = cli(granted, ["consent", id, "--key", staged.source.publisher_key.fingerprint,
-    "--digest", staged.digest], /would leave grants it can't serve/);
-  for (const name of toolNames) assert.ok(refusal.includes(id + "." + name + "@1"));
-  assert.deepEqual(readFileSync(grantFile), previous);
-  assert.equal(readFileSync(payload, "utf8"), "synthetic local data");
-  assert.equal(cli(granted, ["list"])[0].version, oldVersion);
-  console.log("PASS granted legacy install refuses the page-only replacement and preserves grants and data");
+
+  exerciseUpgrade(legacy, oldVersion, "synthetic");
+  // The optional package must be an independently verified source build and outside this checkout.
+  if (sourceBuilt) {
+    const fixture = realpathSync(sourceBuilt);
+    const location = relative(realpathSync(checkout), fixture);
+    assert.ok(isAbsolute(location) || location.startsWith("../"), "keep the legacy fixture outside this checkout");
+    const historical = JSON.parse(readFileSync(join(fixture, "plugin.json"), "utf8"));
+    assert.equal(historical.id, id);
+    assert.equal(historical.version, "0.2.0");
+    assert.deepEqual(historical.command, ["bin/mqttbridge", "mcp"]);
+    exerciseUpgrade(fixture, historical.version, "source-built");
+  }
 
   for (const [name, ref, error] of [
     ["repository-pin", differentRepo, /is installed from fixture\/legacy-mqtt, not/],
@@ -155,13 +210,32 @@ else if (args[1] === "download" && record.assets.some(({ name }) => name === opt
     console.log("PASS " + name + " refuses the replacement before staging");
   }
 
+  const pinnedPage = legacyState("pinned-page");
+  const existingPage = install(pinnedPage, previousPage);
+  const pageData = join(pinnedPage, "plugins", id, "data");
+  mkdirSync(pageData, { recursive: true, mode: 0o700 });
+  const pageSettings = join(pageData, "bridge.json");
+  const pageConfig = JSON.stringify({ bridge_url: "http://127.0.0.1:1" });
+  writeFileSync(pageSettings, pageConfig, { mode: 0o600 });
+  const pinnedUpgrade = cli(pinnedPage, ["install", target]);
+  assert.equal(pinnedUpgrade.key_status, "pinned");
+  assert.equal(pinnedUpgrade.consent_required, true);
+  assert.ok(pinnedUpgrade.new_capabilities.some(({ kind, value }) => kind === "env" && value === "MQTT_BRIDGE_URL"));
+  const updatedPage = cli(pinnedPage, ["consent", id, "--key", pinnedUpgrade.source.publisher_key.fingerprint,
+    "--digest", pinnedUpgrade.digest]);
+  assert.equal(updatedPage.version, manifest.version);
+  assert.equal(updatedPage.source.publisher_key.fingerprint, existingPage.source.publisher_key.fingerprint);
+  assert.equal(readFileSync(pageSettings, "utf8"), pageConfig);
+  console.log("PASS pinned page-only install keeps its publisher and page configuration after capability consent");
+
   const clean = legacyState("clean");
   const installed = install(clean, target);
   assert.equal(installed.version, manifest.version);
   assert.equal(installed.source.repository, repo);
   assert.ok(installed.contributes.pages.some(({ id }) => id === manifest.id + ".overview"));
-  assert.deepEqual(installed.tools ?? [], []);
-  console.log("PASS clean signed install stages, consents and registers the declarative page");
+  assert.deepEqual(installed.tools.map(({ mcp_tool }) => mcp_tool).sort(), [...toolNames].sort());
+  assert.deepEqual(installed.env_allow, ["MQTT_BRIDGE_URL"]);
+  console.log("PASS clean signed install stages, consents and registers the declarative page and four read tools");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

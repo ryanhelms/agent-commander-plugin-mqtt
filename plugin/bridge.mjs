@@ -44,16 +44,17 @@ async function request(origin, path, signal, accept) {
   return response.body;
 }
 
-export async function snapshot(origin, path, signal) {
-  const body = await request(origin, path, AbortSignal.any([signal, AbortSignal.timeout(4000)]), "application/json");
+export async function snapshot(origin, path, signal, { timeout = 4000, maxBytes = RESPONSE_BYTES, reviver } = {}) {
+  const deadline = AbortSignal.timeout(timeout);
+  const body = await request(origin, path, signal ? AbortSignal.any([signal, deadline]) : deadline, "application/json");
   const chunks = [];
   let bytes = 0;
   for await (const chunk of body) {
     bytes += chunk.length;
-    if (bytes > RESPONSE_BYTES) throw new Error("Bridge response too large");
+    if (bytes > maxBytes) throw new Error("Bridge response too large");
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"));
+  return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"), reviver);
 }
 
 export async function follow(origin, path, signal, take) {
