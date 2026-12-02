@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,8 @@ const ID = "adag.mqtt";
 const PAGE = `${ID}.overview`;
 const METHOD = "agentcommander/page";
 const SERVER = fileURLToPath(new URL("../plugin/server.mjs", import.meta.url));
+const manifest = JSON.parse(await readFile(new URL("../plugin/plugin.json", import.meta.url), "utf8"));
+const declaredSources = new Set(manifest.contributes.pages.find(({ id }) => id === PAGE).sources);
 
 async function until(read, description, timeout = 5000) {
   const deadline = Date.now() + timeout;
@@ -53,7 +55,7 @@ async function startPlugin(t, bridgeURL) {
     assert.equal(message.jsonrpc, "2.0");
     if (message.id !== undefined) replies.set(message.id, message);
     if (message.method === `${METHOD}/data`) {
-      assert.ok(["figures", "topics", "events", "inspector", "feed"].some((name) => message.params.source === `${ID}.${name}`));
+      assert.ok(declaredSources.has(message.params.source), message.params.source);
       updateSizes.push(Buffer.byteLength(JSON.stringify(message.params)));
       sources.set(message.params.source, message.params.value);
     }
@@ -84,6 +86,7 @@ async function startPlugin(t, bridgeURL) {
     close: () => send(`${METHOD}/close`, { page: PAGE }),
     press: (command, args) => request(`${METHOD}/command`, { page: PAGE, command: `${ID}.${command}`, args }),
     source: (name) => sources.get(`${ID}.${name}`),
+    figureRow: (source) => sources.get(source)?.facts ?? [],
     updateSizes,
     async exit() {
       child.stdin.end();
@@ -114,7 +117,7 @@ async function startBridge(t) {
     message(2, "other/humidity", "synthetic reading"),
     message(3, `${branch}/pressure`, "synthetic pressure"),
   ];
-  let status = { version: "fixture", uptime_seconds: 125, clients_connected: 2, subscriptions: 4, messages_received: 3, messages_recorded: 3, topics: 3 };
+  let status = { version: "fixture", uptime_seconds: 125, clients_connected: 2, subscriptions: 4, messages_received: 3, messages_recorded: 3, topics: 3, topics_dropped: 1 };
   const requests = [];
   const streams = new Set();
   const server = createServer((req, res) => {
@@ -188,7 +191,9 @@ test("renders the MQTT overview without a configured bridge and stops at EOF", {
 test("reads the disposable bridge and filters, pauses, inspects and closes its live stream", { timeout: 18000 }, async (t) => {
   const bridge = await startBridge(t);
   const plugin = await startPlugin(t, bridge.url);
-  await plugin.render();
+  const rendered = await plugin.render();
+  const figureSources = rendered.tree.nodes.filter(({ kind }) => kind === "fact_column").map(({ source }) => source);
+  const figureRows = () => figureSources.map((source) => plugin.figureRow(source));
   plugin.open();
   plugin.open();
   const branch = await until(() => findNode(plugin.source("topics")?.nodes, bridge.branch), "topic branch");
@@ -196,7 +201,15 @@ test("reads the disposable bridge and filters, pauses, inspects and closes its l
   assert.ok(findNode(branch.children, "temperature"));
   assert.ok(findNode(plugin.source("topics").nodes, "other"));
   await until(() => eventIDs(plugin.source("events")).join() === "3,2,1", "newest-first message backfill");
-  await until(() => plugin.source("figures")?.facts?.some(({ label, value }) => /^clients$/i.test(label) && value === "2"), "bridge figures");
+  const rows = await until(() => {
+    const currentRows = figureRows();
+    return currentRows.flat().length === 10 && currentRows;
+  }, "all broker figures, including topics dropped");
+  assert.ok(rows.every((row) => row.length <= 5), "keep figure strips within the native QA width budget");
+  assert.deepEqual(Object.fromEntries(rows.flat().map(({ label, value }) => [label, value])), {
+    Broker: "Running", Uptime: "2m 5s", Clients: "2", Subscriptions: "4", Received: "3",
+    Sent: "0", Retained: "0", Topics: "3", Recorded: "3", "Topics dropped": "1",
+  });
   await until(() => bridge.streams.size === 1, "the single live subscription");
   assert.equal(bridge.requests.filter(({ pathname }) => pathname === "/api/stream").length, 1);
 
@@ -210,7 +223,7 @@ test("reads the disposable bridge and filters, pauses, inspects and closes its l
   await plugin.press("pause", { value: true });
   const live = message(4, `${bridge.branch}/temperature`, '{"degrees":22,"unit":"°C"}');
   bridge.publish(live);
-  await until(() => plugin.source("figures")?.facts?.some(({ label, value }) => /^received$/i.test(label) && value === "4"), "status following the paused message");
+  await until(() => figureRows().flat().some(({ label, value }) => label === "Received" && value === "4"), "status following the paused message");
   assert.deepEqual(eventIDs(plugin.source("events")), ["3", "1"]);
   await plugin.press("pause", { value: false });
   await until(() => eventIDs(plugin.source("events")).join() === "4,3,1", "buffered message after resume");

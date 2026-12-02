@@ -8,7 +8,7 @@ import { branchMatches, broker, events, figures, HISTORY_LIMIT, inspector, merge
 const manifest = JSON.parse(readFileSync(new URL("./plugin.json", import.meta.url), "utf8"));
 const ID = manifest.id;
 const PAGE = `${ID}.overview`;
-const SOURCES = Object.fromEntries(["figures", "topics", "events", "inspector", "feed"]
+const SOURCES = Object.fromEntries(["figures", "traffic", "recorder", "topics", "events", "inspector", "feed"]
   .map((name) => [name, `${ID}.${name}`]));
 const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -46,8 +46,11 @@ function feed() {
 }
 
 function values() {
+  const strips = figures(status, link);
   return {
-    [SOURCES.figures]: figures(status, link),
+    [SOURCES.figures]: strips.connection,
+    [SOURCES.traffic]: strips.traffic,
+    [SOURCES.recorder]: strips.recorder,
     [SOURCES.topics]: { nodes: topics.nodes, selection: topicID },
     [SOURCES.events]: events(messages, selected),
     [SOURCES.inspector]: inspector(messages.find((item) => String(item.seq) === selected)),
@@ -75,7 +78,11 @@ function tree() {
     nodes: [
       { kind: "page_header", kicker: "Plugins / Panels", title: "MQTT", subtitle: "MQTT Bridge",
         actions: [{ label: "Try again", symbol: "arrow.clockwise", command: `${ID}.retry` }] },
+      // Three strips: Commander lays eight figures to a strip, which cuts labels and values
+      // off beside the aside.
       { kind: "fact_column", source: SOURCES.figures },
+      { kind: "fact_column", source: SOURCES.traffic },
+      { kind: "fact_column", source: SOURCES.recorder },
       { kind: "callout", title: "Message feed", source: SOURCES.feed },
       { kind: "tree", title: "Topics", source: SOURCES.topics, command: `${ID}.topic`, empty: "No topics recorded" },
       { kind: "setting_row", title: "Pause live updates", source: SOURCES.feed,
