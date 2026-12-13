@@ -7,7 +7,7 @@
 - **Signed install from this publisher.** Use the normal signed update path. If Commander requests additional consent for the restored `MQTT_BRIDGE_URL` environment setting, review the capabilities and consent to the staged digest.
 - **Signed install pinned to a different repository or key.** Retain it until the owner rehearses the explicit publisher migration below. Commander checks both pins before staging.
 
-The four historical read tools are `broker_status`, `list_sources`, `list_topics` and `read_messages`. The 1.1.0 candidate registers each at tool version 1 and retains both optional grant settings, `bridge_url` and `topics`. Commander passes grant settings to the tool call in `_meta`. [Commander PR #159 field test](https://github.com/ryanhelms/agent-commander/pull/159)
+The four historical read tools are `broker_status`, `list_sources`, `list_topics` and `read_messages`. The 1.1.0 candidate registers each at tool version 1 and retains both optional grant settings, `bridge_url` and `topics`. Commander passes grant settings to the tool call in `_meta`. [Commander PR #159 field test](https://github.com/Helms-AI/agent-commander/pull/159)
 
 ## Upgrade a legacy local install in place
 
